@@ -142,13 +142,21 @@ class VisualServoingNode(Node):
         self.q2_init: Optional[float] = None
         self.q1_curr: Optional[float] = None
         self.q2_curr: Optional[float] = None
+        self.qvel1_curr: float = 0.0
+        self.qvel2_curr: float = 0.0
         self.q1_des: Optional[float] = None
         self.q2_des: Optional[float] = None
 
         self.filtered_x_cam: Optional[float] = None
         self.filtered_z_cam: Optional[float] = None
         self.filtered_yaw_err: float = 0.0
+        self.marker_vx: float = 0.0
+        self.marker_vz: float = 0.0
+        self.prev_raw_x: Optional[float] = None
+        self.prev_raw_z: Optional[float] = None
+        self.prev_marker_time: Optional[float] = None
         self.last_marker_time: Optional[float] = None
+        self.last_elbow_sign: Optional[float] = None
         self.ee_history: deque = deque(maxlen=150)
         self.marker_history: deque = deque(maxlen=150)
 
@@ -189,11 +197,19 @@ class VisualServoingNode(Node):
             )
             return
 
+        if self.q1_curr is not None and abs(q1 - self.q1_curr) > 3.0:
+            self.get_logger().warning(
+                f'JUMP DETECTED on q1 feedback: {self.q1_curr:+.3f} -> {q1:+.3f} rad '
+                f'(+-180 deg wrap!)'
+            )
+
         self.q1_curr = q1
         self.q2_curr = q2
+        self.qvel1_curr = float(msg.qvel1)
+        self.qvel2_curr = float(msg.qvel2)
         self.get_logger().info(
-            f'Link1(q1): {q1:+.3f} rad ({math.degrees(q1):+.1f} deg) | '
-            f'Link2(q2): {q2:+.3f} rad ({math.degrees(q2):+.1f} deg)',
+            f'Link1(q1): {q1:+.3f} rad ({math.degrees(q1):+.1f} deg, vel={self.qvel1_curr:+.2f}) | '
+            f'Link2(q2): {q2:+.3f} rad ({math.degrees(q2):+.1f} deg, vel={self.qvel2_curr:+.2f})',
             throttle_duration_sec=0.5,
         )
         if self.q1_des is None or self.q2_des is None:
@@ -231,6 +247,20 @@ class VisualServoingNode(Node):
             msg.orientation.w,
         )
 
+        now_t = time.monotonic()
+        if (
+            self.prev_raw_x is not None
+            and self.prev_raw_z is not None
+            and self.prev_marker_time is not None
+        ):
+            dt = now_t - self.prev_marker_time
+            if dt > 0.005:
+                self.marker_vx = (x_cam - self.prev_raw_x) / dt
+                self.marker_vz = (z_cam - self.prev_raw_z) / dt
+        self.prev_raw_x = x_cam
+        self.prev_raw_z = z_cam
+        self.prev_marker_time = now_t
+
         alpha = self.lpf_alpha
         if self.filtered_x_cam is None or self.filtered_z_cam is None:
             self.filtered_x_cam = x_cam
@@ -243,7 +273,7 @@ class VisualServoingNode(Node):
                 alpha * yaw_err + (1.0 - alpha) * self.filtered_yaw_err
             )
 
-        self.last_marker_time = time.monotonic()
+        self.last_marker_time = now_t
 
     def compute_target_joints(self) -> Optional[Tuple[float, float]]:
         """
@@ -312,8 +342,16 @@ class VisualServoingNode(Node):
 
         if candidates[0][0] or not candidates[1][0]:
             _, q1_ik, q2_ik = candidates[0]
+            chosen_sign = pref_sign
         else:
             _, q1_ik, q2_ik = candidates[1]
+            chosen_sign = -pref_sign
+
+        if self.last_elbow_sign is not None and chosen_sign != self.last_elbow_sign:
+            self.get_logger().warning(
+                f'ELBOW SWITCHED: {self.last_elbow_sign:+.0f} -> {chosen_sign:+.0f}'
+            )
+        self.last_elbow_sign = chosen_sign
 
         q1_ik = clamp(q1_ik, self.q1_min, self.q1_max)
         q2_ik = clamp(q2_ik, self.q2_min, self.q2_max)
@@ -501,6 +539,13 @@ class VisualServoingNode(Node):
         cmd_msg.q1des = self.q1_des
         cmd_msg.q2des = self.q2_des
         self.cmd_pub.publish(cmd_msg)
+
+        self.get_logger().info(
+            f'MARKER(x={self.filtered_x_cam:+.3f}, z={self.filtered_z_cam:.3f}, '
+            f'vx={self.marker_vx:+.2f}, vz={self.marker_vz:+.2f}) | '
+            f'IK({q1_ik:+.2f},{q2_ik:+.2f}) -> DES({self.q1_des:+.2f},{self.q2_des:+.2f})',
+            throttle_duration_sec=0.3,
+        )
 
         self.publish_marker_viz(x_des, y_des)
 
