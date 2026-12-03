@@ -1,5 +1,5 @@
-#!/usr/bin/env python3
 """Visual servoing controller node for the 2-DOF twolink robot."""
+#!/usr/bin/env python3
 
 from collections import deque
 import math
@@ -129,13 +129,13 @@ class VisualServoingNode(Node):
             self.declare_parameter('marker_timeout', 0.5).value
         )
 
-        # Joint limits: allow full +-180 deg motion on both joints
-        self.q1_min = float(self.declare_parameter('q1_min', -3.14).value)
-        self.q1_max = float(self.declare_parameter('q1_max', 3.14).value)
-        self.q2_min = float(self.declare_parameter('q2_min', -3.14).value)
-        self.q2_max = float(self.declare_parameter('q2_max', 3.14).value)
-        self.max_q1_offset = float(self.declare_parameter('max_q1_offset', 3.14).value)
-        self.max_q2_offset = float(self.declare_parameter('max_q2_offset', 3.14).value)
+        # Joint limits: unlocked (-1000 ~ +1000 rad) for continuous unrestricted rotation
+        self.q1_min = float(self.declare_parameter('q1_min', -1000.0).value)
+        self.q1_max = float(self.declare_parameter('q1_max', 1000.0).value)
+        self.q2_min = float(self.declare_parameter('q2_min', -1000.0).value)
+        self.q2_max = float(self.declare_parameter('q2_max', 1000.0).value)
+        self.max_q1_offset = float(self.declare_parameter('max_q1_offset', 1000.0).value)
+        self.max_q2_offset = float(self.declare_parameter('max_q2_offset', 1000.0).value)
 
         # State variables
         self.q1_init: Optional[float] = None
