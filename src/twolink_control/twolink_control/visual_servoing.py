@@ -191,6 +191,11 @@ class VisualServoingNode(Node):
 
         self.q1_curr = q1
         self.q2_curr = q2
+        self.get_logger().info(
+            f'Link1(q1): {q1:+.3f} rad ({math.degrees(q1):+.1f} deg) | '
+            f'Link2(q2): {q2:+.3f} rad ({math.degrees(q2):+.1f} deg)',
+            throttle_duration_sec=0.5,
+        )
         if self.q1_des is None or self.q2_des is None:
             self.q1_init = self.q1_curr
             self.q2_init = self.q2_curr
