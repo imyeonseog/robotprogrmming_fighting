@@ -129,12 +129,12 @@ class VisualServoingNode(Node):
             self.declare_parameter('marker_timeout', 0.5).value
         )
 
-        # Joint limits: q1 bounded against base/cable lock; q2 free up to +-180 deg
-        self.q1_min = float(self.declare_parameter('q1_min', -2.0).value)
-        self.q1_max = float(self.declare_parameter('q1_max', 2.0).value)
+        # Joint limits: allow full +-180 deg motion on both joints
+        self.q1_min = float(self.declare_parameter('q1_min', -3.14).value)
+        self.q1_max = float(self.declare_parameter('q1_max', 3.14).value)
         self.q2_min = float(self.declare_parameter('q2_min', -3.14).value)
         self.q2_max = float(self.declare_parameter('q2_max', 3.14).value)
-        self.max_q1_offset = float(self.declare_parameter('max_q1_offset', 1.40).value)
+        self.max_q1_offset = float(self.declare_parameter('max_q1_offset', 3.14).value)
         self.max_q2_offset = float(self.declare_parameter('max_q2_offset', 3.14).value)
 
         # State variables
