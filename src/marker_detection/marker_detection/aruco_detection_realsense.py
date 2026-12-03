@@ -31,7 +31,8 @@ class ArucoDetectorNode_Realsense(Node):
         # 아루코 설정
         self.aruco_dict = cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_4X4_50)
         self.aruco_params = cv2.aruco.DetectorParameters_create()
-        self.marker_length = 0.06 # m
+        self.marker_length = 0.06  # m
+        self.target_distance = 0.20  # m (HUD target gauge reference)
 
         # Subscriber
         self.image_sub = self.create_subscription(
@@ -140,6 +141,12 @@ class ArucoDetectorNode_Realsense(Node):
             self.marker_id = marker_id
             self.tracking_status = 'TRACKING'
 
+            # Draw HUD with active marker telemetry
+            marker_center = corners[0][0].mean(axis=0)
+            self.draw_hud(frame, tvec, marker_center)
+        else:
+            self.draw_hud(frame, None, None)
+
         # OpenCV -> ROS Image
         out_msg = self.bridge.cv2_to_imgmsg(frame, encoding='bgr8')
         out_msg.header = msg.header
@@ -166,6 +173,51 @@ class ArucoDetectorNode_Realsense(Node):
                     R = Rotation.from_rotvec(rvec.flatten())
                     quaternion = R.as_quat() # xyzw
                     return rvec, tvec, quaternion, int(ids[i][0])
+
+    def draw_hud(self, frame, tvec, marker_center):
+        """Draw crosshair, target distance gauge, and tracking status HUD on frame."""
+        h, w = frame.shape[:2]
+        cx, cy = w // 2, h // 2
+
+        # Center crosshair & alignment deadzone circle
+        cv2.line(frame, (cx - 18, cy), (cx + 18, cy), (200, 200, 200), 1)
+        cv2.line(frame, (cx, cy - 18), (cx, cy + 18), (200, 200, 200), 1)
+        cv2.circle(frame, (cx, cy), 28, (180, 180, 180), 1)
+
+        if tvec is not None and marker_center is not None:
+            x_cam, z_cam = float(tvec[0]), float(tvec[2])
+            dist_err = abs(z_cam - self.target_distance)
+            locked = dist_err < 0.02 and abs(x_cam) < 0.015
+            color = (0, 220, 80) if locked else (0, 200, 255)
+            label = 'LOCKED (20cm)' if locked else 'TRACKING'
+
+            mx, my = int(marker_center[0]), int(marker_center[1])
+            cv2.line(frame, (cx, cy), (mx, my), color, 2)
+            cv2.circle(frame, (mx, my), 5, color, -1)
+
+            info = f'{label} | ID:{self.marker_id} | Z:{z_cam:.2f}m | X:{x_cam:+.2f}m'
+            cv2.rectangle(frame, (8, 8), (min(w - 8, 430), 38), (20, 20, 20), -1)
+            cv2.putText(
+                frame, info, (14, 29),
+                cv2.FONT_HERSHEY_SIMPLEX, 0.55, color, 2, cv2.LINE_AA
+            )
+
+            # Right-side vertical distance gauge (0.05m .. 0.50m, target 0.20m)
+            gx, gy1, gy2 = w - 26, 50, h - 40
+            cv2.rectangle(frame, (gx - 6, gy1), (gx + 6, gy2), (60, 60, 60), -1)
+            target_ratio = (self.target_distance - 0.05) / 0.45
+            ty = int(gy2 - target_ratio * (gy2 - gy1))
+            cv2.line(frame, (gx - 12, ty), (gx + 12, ty), (0, 255, 120), 2)
+
+            cur_ratio = max(0.0, min(1.0, (z_cam - 0.05) / 0.45))
+            cy_bar = int(gy2 - cur_ratio * (gy2 - gy1))
+            cv2.circle(frame, (gx, cy_bar), 6, color, -1)
+        else:
+            cv2.rectangle(frame, (8, 8), (210, 38), (20, 20, 20), -1)
+            cv2.putText(
+                frame, 'NO MARKER', (14, 29),
+                cv2.FONT_HERSHEY_SIMPLEX, 0.6, (60, 80, 255), 2, cv2.LINE_AA
+            )
 
 def main(args=None):
     rclpy.init(args=args)

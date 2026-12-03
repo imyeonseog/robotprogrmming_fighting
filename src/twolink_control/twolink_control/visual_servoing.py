@@ -1,16 +1,18 @@
 #!/usr/bin/env python3
 """Visual servoing controller node for the 2-DOF twolink robot."""
 
+from collections import deque
 import math
 import time
 from typing import Optional, Tuple
 
 import rclpy
-from geometry_msgs.msg import Pose
+from geometry_msgs.msg import Point, Pose, PoseStamped
+from nav_msgs.msg import Path
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from twolink_msgs.msg import CMD, XYpos
-from visualization_msgs.msg import Marker
+from visualization_msgs.msg import Marker, MarkerArray
 
 
 def clamp(value: float, low: float, high: float) -> float:
@@ -147,10 +149,19 @@ class VisualServoingNode(Node):
         self.filtered_z_cam: Optional[float] = None
         self.filtered_yaw_err: float = 0.0
         self.last_marker_time: Optional[float] = None
+        self.ee_history: deque = deque(maxlen=150)
+        self.marker_history: deque = deque(maxlen=150)
 
         # ROS 2 interfaces
         self.cmd_pub = self.create_publisher(CMD, 'des_value', 10)
         self.viz_pub = self.create_publisher(Marker, 'visual_servoing/marker_viz', 10)
+        self.viz_array_pub = self.create_publisher(
+            MarkerArray, 'visual_servoing/viz_array', 10
+        )
+        self.ee_path_pub = self.create_publisher(Path, 'visual_servoing/ee_path', 10)
+        self.marker_path_pub = self.create_publisher(
+            Path, 'visual_servoing/marker_path', 10
+        )
         self.state_sub = self.create_subscription(
             XYpos, 'robot_state', self.robot_state_callback, 10
         )
@@ -303,27 +314,149 @@ class VisualServoingNode(Node):
         q2_ik = clamp(q2_ik, self.q2_min, self.q2_max)
         return q1_ik, q2_ik
 
-    def publish_marker_viz(self, x_target: float, y_target: float) -> None:
-        """Publish target marker visualization in base_link frame for RViz."""
-        marker = Marker()
-        marker.header.frame_id = 'base_link'
-        marker.header.stamp = self.get_clock().now().to_msg()
-        marker.ns = 'visual_servoing'
-        marker.id = 0
-        marker.type = Marker.SPHERE
-        marker.action = Marker.ADD
-        marker.pose.position.x = x_target
-        marker.pose.position.y = y_target
-        marker.pose.position.z = 0.18
-        marker.pose.orientation.w = 1.0
-        marker.scale.x = 0.03
-        marker.scale.y = 0.03
-        marker.scale.z = 0.03
-        marker.color.a = 0.9
-        marker.color.r = 0.1
-        marker.color.g = 0.9
-        marker.color.b = 0.2
-        self.viz_pub.publish(marker)
+    def publish_marker_viz(self, x_des: float, y_des: float) -> None:
+        """Publish rich 3D visual servoing telemetry (markers, laser, paths) for RViz."""
+        now = self.get_clock().now().to_msg()
+        arr = MarkerArray()
+
+        # 0. Desired end-effector sphere
+        ee_sphere = Marker()
+        ee_sphere.header.frame_id = 'base_link'
+        ee_sphere.header.stamp = now
+        ee_sphere.ns = 'visual_servoing'
+        ee_sphere.id = 0
+        ee_sphere.type = Marker.SPHERE
+        ee_sphere.action = Marker.ADD
+        ee_sphere.pose.position.x = x_des
+        ee_sphere.pose.position.y = y_des
+        ee_sphere.pose.position.z = 0.18
+        ee_sphere.pose.orientation.w = 1.0
+        ee_sphere.scale.x = 0.025
+        ee_sphere.scale.y = 0.025
+        ee_sphere.scale.z = 0.025
+        ee_sphere.color.a = 0.9
+        ee_sphere.color.r = 0.2
+        ee_sphere.color.g = 0.6
+        ee_sphere.color.b = 1.0
+        arr.markers.append(ee_sphere)
+        self.viz_pub.publish(ee_sphere)
+
+        if (
+            self.q1_curr is not None
+            and self.q2_curr is not None
+            and self.filtered_x_cam is not None
+            and self.filtered_z_cam is not None
+        ):
+            x_ee, y_ee, theta_ee = forward_kinematics(
+                self.q1_curr, self.q2_curr, self.l1, self.l2
+            )
+            theta_cam = theta_ee + self.camera_yaw_offset
+            # Marker position in base_link frame (+Z_cam forward, -X_cam left)
+            xm = x_ee + math.cos(theta_cam) * self.filtered_z_cam + math.sin(
+                theta_cam
+            ) * self.filtered_x_cam
+            ym = y_ee + math.sin(theta_cam) * self.filtered_z_cam - math.cos(
+                theta_cam
+            ) * self.filtered_x_cam
+
+            locked = (
+                abs(self.filtered_z_cam - self.target_distance) < 0.02
+                and abs(self.filtered_x_cam) < 0.015
+            )
+
+            # 1. Observed ArUco marker 3D box (6cm x 6cm)
+            aruco_box = Marker()
+            aruco_box.header.frame_id = 'base_link'
+            aruco_box.header.stamp = now
+            aruco_box.ns = 'visual_servoing'
+            aruco_box.id = 1
+            aruco_box.type = Marker.CUBE
+            aruco_box.action = Marker.ADD
+            aruco_box.pose.position.x = xm
+            aruco_box.pose.position.y = ym
+            aruco_box.pose.position.z = 0.18
+            aruco_box.pose.orientation.z = math.sin(theta_cam * 0.5)
+            aruco_box.pose.orientation.w = math.cos(theta_cam * 0.5)
+            aruco_box.scale.x = 0.006
+            aruco_box.scale.y = 0.06
+            aruco_box.scale.z = 0.06
+            aruco_box.color.a = 0.95
+            aruco_box.color.r = 0.1 if locked else 1.0
+            aruco_box.color.g = 0.95 if locked else 0.6
+            aruco_box.color.b = 0.3 if locked else 0.1
+            arr.markers.append(aruco_box)
+
+            # 2. Sight laser line from camera tip to ArUco marker
+            ray = Marker()
+            ray.header.frame_id = 'base_link'
+            ray.header.stamp = now
+            ray.ns = 'visual_servoing'
+            ray.id = 2
+            ray.type = Marker.LINE_LIST
+            ray.action = Marker.ADD
+            ray.scale.x = 0.005
+            ray.color.a = 0.9
+            ray.color.r = 0.1 if locked else 1.0
+            ray.color.g = 0.95 if locked else 0.4
+            ray.color.b = 0.3 if locked else 0.1
+            ray.points = [
+                Point(x=x_ee, y=y_ee, z=0.18),
+                Point(x=xm, y=ym, z=0.18),
+            ]
+            arr.markers.append(ray)
+
+            # 3. 3D floating telemetry text above robot
+            txt = Marker()
+            txt.header.frame_id = 'base_link'
+            txt.header.stamp = now
+            txt.ns = 'visual_servoing'
+            txt.id = 3
+            txt.type = Marker.TEXT_VIEW_FACING
+            txt.action = Marker.ADD
+            txt.pose.position.x = x_ee
+            txt.pose.position.y = y_ee
+            txt.pose.position.z = 0.28
+            txt.pose.orientation.w = 1.0
+            txt.scale.z = 0.03
+            txt.color.a = 1.0
+            txt.color.r = 0.2 if locked else 1.0
+            txt.color.g = 1.0 if locked else 0.85
+            txt.color.b = 0.4 if locked else 0.2
+            state_lbl = 'LOCKED' if locked else 'TRACKING'
+            txt.text = (
+                f'{state_lbl} | Z:{self.filtered_z_cam:.2f}m '
+                f'| X:{self.filtered_x_cam:+.2f}m'
+            )
+            arr.markers.append(txt)
+
+            # Update & publish EE and Marker Path trajectories
+            self._append_and_publish_path(
+                self.ee_history, self.ee_path_pub, x_ee, y_ee, now
+            )
+            self._append_and_publish_path(
+                self.marker_history, self.marker_path_pub, xm, ym, now
+            )
+
+        self.viz_array_pub.publish(arr)
+
+    def _append_and_publish_path(
+        self, history: deque, publisher, x: float, y: float, stamp
+    ) -> None:
+        """Append 2D point to trajectory deque and publish nav_msgs/Path."""
+        ps = PoseStamped()
+        ps.header.frame_id = 'base_link'
+        ps.header.stamp = stamp
+        ps.pose.position.x = x
+        ps.pose.position.y = y
+        ps.pose.position.z = 0.18
+        ps.pose.orientation.w = 1.0
+        history.append(ps)
+
+        path = Path()
+        path.header.frame_id = 'base_link'
+        path.header.stamp = stamp
+        path.poses = list(history)
+        publisher.publish(path)
 
     def control_step(self) -> None:
         """Periodic control loop publishing smoothed joint targets."""
