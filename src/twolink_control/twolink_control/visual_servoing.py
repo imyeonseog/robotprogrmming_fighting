@@ -197,11 +197,15 @@ class VisualServoingNode(Node):
             )
             return
 
-        if self.q1_curr is not None and abs(q1 - self.q1_curr) > 3.0:
-            self.get_logger().warning(
-                f'JUMP DETECTED on q1 feedback: {self.q1_curr:+.3f} -> {q1:+.3f} rad '
-                f'(+-180 deg wrap!)'
-            )
+        if self.q1_curr is not None:
+            if abs(q1 - self.q1_curr) > 3.0:
+                self.get_logger().info(
+                    f'Unwrapping q1 across +-180 deg boundary: '
+                    f'{self.q1_curr:+.3f} -> {nearest_angle(q1, self.q1_curr):+.3f} rad'
+                )
+            q1 = nearest_angle(q1, self.q1_curr)
+        if self.q2_curr is not None:
+            q2 = nearest_angle(q2, self.q2_curr)
 
         self.q1_curr = q1
         self.q2_curr = q2
